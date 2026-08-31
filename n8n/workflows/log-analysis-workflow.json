@@ -1,0 +1,241 @@
+{
+  "name": "Log Analysis - Gemini Enrichment",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "seconds",
+              "secondsInterval": 10
+            }
+          ]
+        }
+      },
+      "id": "a1e11111-1111-4111-8111-111111111101",
+      "name": "Schedule Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [-160, 300]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE processed_logs\nSET status = 'processing', claimed_at = now()\nWHERE id IN (\n    SELECT id\n    FROM processed_logs\n    WHERE status = 'pending'\n       OR (status = 'processing' AND claimed_at < now() - interval '5 minutes')\n    ORDER BY processed_at ASC\n    LIMIT 20\n    FOR UPDATE SKIP LOCKED\n)\nRETURNING id, raw_text, severity, cluster_id, entities;",
+        "options": {}
+      },
+      "id": "a1e11111-1111-4111-8111-111111111102",
+      "name": "Claim batch",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [80, 300],
+      "notesInFlow": true,
+      "notes": "Atomic claim: FOR UPDATE SKIP LOCKED means two overlapping runs never grab the same row. The 'processing for >5min' clause self-heals rows orphaned by a crash — see docs/architecture.md.",
+      "credentials": {
+        "postgres": {
+          "id": "REPLACE_WITH_YOUR_CREDENTIAL_ID",
+          "name": "Log Analysis Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/interactions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  model: \"gemini-3.5-flash-lite\",\n  store: false,\n  system_instruction: \"You are a log-analysis assistant for a DevOps/security team. Given one application or system log line plus severity/cluster metadata already computed by an upstream ML pipeline, produce a concise, actionable analysis in the SAME language as the log line. Be specific, avoid generic filler, and never invent details the log doesn't support.\",\n  input: \"Log: \" + $json.raw_text + \"\\nML-estimated severity: \" + $json.severity + \"\\nCluster ID: \" + $json.cluster_id + \"\\nExtracted entities: \" + JSON.stringify($json.entities || {}),\n  response_format: {\n    type: \"text\",\n    mime_type: \"application/json\",\n    schema: {\n      type: \"object\",\n      properties: {\n        summary: { type: \"string\" },\n        recommended_action: { type: \"string\" },\n        criticality: { type: \"string\", enum: [\"low\", \"medium\", \"high\", \"critical\"] }\n      },\n      required: [\"summary\", \"recommended_action\", \"criticality\"]\n    }\n  }\n}) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "a1e11111-1111-4111-8111-111111111103",
+      "name": "Call Gemini",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [320, 300],
+      "notesInFlow": true,
+      "notes": "Gemini Interactions API. response_format enforces the JSON shape server-side, so the Code node doesn't have to hope the model 'behaved'. Auth: Header Auth credential, header name x-goog-api-key.",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_WITH_YOUR_CREDENTIAL_ID",
+          "name": "Gemini API (Header Auth)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "language": "javaScript",
+        "jsCode": "const response = $input.item.json;\n\nconst modelStep = (response.steps || []).find(s => s.type === 'model_output');\nconst textBlock = modelStep && modelStep.content\n  ? modelStep.content.find(c => c.type === 'text')\n  : null;\n\nlet parsed = { summary: null, recommended_action: null, criticality: 'unknown' };\nif (textBlock && textBlock.text) {\n  try {\n    parsed = JSON.parse(textBlock.text);\n  } catch (e) {\n    // Gemini didn't return valid JSON (rare, given response_format) — keep\n    // the raw text as the summary instead of losing the analysis entirely.\n    parsed = { summary: textBlock.text, recommended_action: null, criticality: 'unknown' };\n  }\n}\n\nconst claimed = $('Claim batch').item.json;\n\nreturn {\n  json: {\n    processed_log_id: claimed.id,\n    summary: parsed.summary,\n    recommended_action: parsed.recommended_action,\n    criticality: parsed.criticality,\n    raw_response: JSON.stringify(response)\n  }\n};"
+      },
+      "id": "a1e11111-1111-4111-8111-111111111104",
+      "name": "Parse Gemini response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [560, 300],
+      "notesInFlow": true,
+      "notes": "Pulls processed_log_id back from the 'Claim batch' item by name (not from this node's own input) since Gemini's response obviously has no idea what our row ID was."
+    },
+    {
+      "parameters": {
+        "operation": "insert",
+        "schema": {
+          "__rl": true,
+          "value": "public",
+          "mode": "list"
+        },
+        "table": {
+          "__rl": true,
+          "value": "ai_results",
+          "mode": "list"
+        },
+        "columns": "processed_log_id, summary, recommended_action, criticality, raw_response",
+        "options": {}
+      },
+      "id": "a1e11111-1111-4111-8111-111111111105",
+      "name": "Insert ai_results",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [800, 300],
+      "notesInFlow": true,
+      "notes": "Uses the Insert operation (not raw SQL) specifically because summary/recommended_action are free-text LLM output that can contain apostrophes — Insert binds parameters safely, string-building a query here would risk broken/injectable SQL.",
+      "credentials": {
+        "postgres": {
+          "id": "REPLACE_WITH_YOUR_CREDENTIAL_ID",
+          "name": "Log Analysis Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=UPDATE processed_logs SET status = 'done' WHERE id = {{ $('Parse Gemini response').item.json.processed_log_id }};",
+        "options": {}
+      },
+      "id": "a1e11111-1111-4111-8111-111111111106",
+      "name": "Mark as done",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1040, 300],
+      "notesInFlow": true,
+      "notes": "Only the integer id is interpolated here (never free text), so plain string interpolation is safe — no quotes to escape.",
+      "credentials": {
+        "postgres": {
+          "id": "REPLACE_WITH_YOUR_CREDENTIAL_ID",
+          "name": "Log Analysis Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "b2f22222-2222-4222-8222-222222222201",
+              "leftValue": "={{ [\"high\", \"critical\"].includes($('Parse Gemini response').item.json.criticality) }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "a1e11111-1111-4111-8111-111111111107",
+      "name": "High criticality?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [1280, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://hooks.slack.com/services/REPLACE/WITH/YOUR_WEBHOOK",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  text: \":rotating_light: *\" + $('Parse Gemini response').item.json.criticality.toUpperCase() + \"* log detected\\n>\" + $('Claim batch').item.json.raw_text + \"\\n*Summary:* \" + $('Parse Gemini response').item.json.summary + \"\\n*Recommended action:* \" + $('Parse Gemini response').item.json.recommended_action\n}) }}",
+        "options": {}
+      },
+      "id": "a1e11111-1111-4111-8111-111111111108",
+      "name": "Slack alert (configure webhook)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1520, 220],
+      "disabled": true,
+      "notesInFlow": true,
+      "notes": "Disabled by default so the core pipeline runs without a Slack dependency. Paste your Incoming Webhook URL above, then right-click -> Enable node."
+    }
+  ],
+  "connections": {
+    "Schedule Trigger": {
+      "main": [
+        [
+          { "node": "Claim batch", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Claim batch": {
+      "main": [
+        [
+          { "node": "Call Gemini", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Call Gemini": {
+      "main": [
+        [
+          { "node": "Parse Gemini response", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Parse Gemini response": {
+      "main": [
+        [
+          { "node": "Insert ai_results", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Insert ai_results": {
+      "main": [
+        [
+          { "node": "Mark as done", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Mark as done": {
+      "main": [
+        [
+          { "node": "High criticality?", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "High criticality?": {
+      "main": [
+        [
+          { "node": "Slack alert (configure webhook)", "type": "main", "index": 0 }
+        ],
+        []
+      ]
+    }
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}

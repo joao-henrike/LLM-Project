@@ -1,0 +1,124 @@
+name: log-analysis-system
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: log_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-loguser}
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}"
+      POSTGRES_DB: ${POSTGRES_DB:-logs_db}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      # Runs once, automatically, only on a brand-new (empty) data directory.
+      - ./postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    networks:
+      - log_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-loguser} -d ${POSTGRES_DB:-logs_db}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  ml-service:
+    build:
+      context: ./ml-service
+      args:
+        EMBEDDING_MODEL_NAME: ${EMBEDDING_MODEL_NAME:-all-MiniLM-L6-v2}
+    container_name: log_ml_service
+    restart: unless-stopped
+    environment:
+      EMBEDDING_MODEL_NAME: ${EMBEDDING_MODEL_NAME:-all-MiniLM-L6-v2}
+      MODEL_PATH: /app/models/clusterer.pkl
+    volumes:
+      # Trained artifacts live on this volume, NOT in the image — see
+      # ml-service/app/clustering.py for the hot-reload mechanism this
+      # enables (retrain and drop in a new clusterer.pkl, no rebuild needed).
+      - ml_model:/app/models
+    ports:
+      - "8001:8000"
+    networks:
+      - log_net
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  collector:
+    build:
+      context: ./collector
+    container_name: log_collector
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-loguser}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-logs_db}
+      ML_SERVICE_URL: http://ml-service:8000
+      WATCH_DIR: /var/log/watched
+    volumes:
+      - logs_input:/var/log/watched
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      ml-service:
+        condition: service_healthy
+    networks:
+      - log_net
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  n8n:
+    # Pin a specific tag (e.g. n8nio/n8n:1.xx.y) once you've settled on a
+    # version — :latest is convenient for first getting this running, but an
+    # auto-upgrading orchestrator is exactly what you don't want long-term.
+    image: n8nio/n8n:latest
+    container_name: log_n8n
+    restart: unless-stopped
+    environment:
+      # --- n8n's OWN internal storage (workflows, executions, credentials) ---
+      # Deliberately a SEPARATE database (n8n_db, created by postgres/init.sql)
+      # from the app's own logs_db below, so n8n's internal tables never mix
+      # with raw_logs / processed_logs / ai_results.
+      DB_TYPE: postgresdb
+      DB_POSTGRESDB_HOST: postgres
+      DB_POSTGRESDB_PORT: 5432
+      DB_POSTGRESDB_DATABASE: n8n_db
+      DB_POSTGRESDB_USER: ${POSTGRES_USER:-loguser}
+      DB_POSTGRESDB_PASSWORD: ${POSTGRES_PASSWORD}
+      # --- required for n8n to keep decrypting stored credentials across
+      #     container recreations; generate once, keep it in .env, never
+      #     rotate without re-encrypting existing credentials ---
+      N8N_ENCRYPTION_KEY: "${N8N_ENCRYPTION_KEY:?generate one with: openssl rand -hex 32}"
+      N8N_USER_MANAGEMENT_JWT_SECRET: "${N8N_JWT_SECRET:?generate one with: openssl rand -hex 32}"
+      GENERIC_TIMEZONE: ${TZ:-America/Sao_Paulo}
+      TZ: ${TZ:-America/Sao_Paulo}
+      WEBHOOK_URL: http://localhost:5678/
+    ports:
+      - "5678:5678"
+    volumes:
+      - n8n_data:/home/node/.n8n
+      - ./n8n/workflows:/workflows:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - log_net
+
+volumes:
+  postgres_data:
+  ml_model:
+  logs_input:
+  n8n_data:
+
+networks:
+  log_net:
+    driver: bridge

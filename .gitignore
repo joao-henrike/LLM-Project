@@ -1,0 +1,27 @@
+# Secrets
+.env
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+venv/
+.venv/
+*.egg-info/
+
+# Trained model artifacts (these belong in the ml_model Docker volume, not
+# in git — retrain and drop the .pkl into the volume, don't commit it)
+*.pkl
+ml-service/models/
+
+# Docker/local state
+postgres_data/
+n8n_data/
+logs_input/
+
+# Editor/OS
+.DS_Store
+.vscode/
+.idea/
+*.log

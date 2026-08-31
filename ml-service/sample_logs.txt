@@ -1,0 +1,23 @@
+2026-08-20T10:12:03Z INFO  Health check passed for service payments-api
+2026-08-20T10:12:33Z INFO  Health check passed for service payments-api
+2026-08-20T10:13:03Z INFO  Health check passed for service auth-api
+2026-08-20T10:14:11Z INFO  User 8823 logged in from 203.0.113.44
+2026-08-20T10:14:47Z INFO  User 1092 logged in from 198.51.100.12
+2026-08-20T10:15:02Z INFO  User 4471 logged out
+2026-08-20T10:16:19Z WARN  Response time for /api/orders exceeded 800ms (1240ms)
+2026-08-20T10:17:02Z WARN  Response time for /api/orders exceeded 800ms (1560ms)
+2026-08-20T10:17:45Z WARN  Cache miss ratio above threshold for orders-cache (42%)
+2026-08-20T10:18:10Z WARN  Connection pool at 85% capacity on db-primary
+2026-08-20T10:19:55Z ERROR Failed to connect to database at 10.0.4.15:5432 after 3 retries
+2026-08-20T10:20:02Z ERROR Failed to connect to database at 10.0.4.15:5432 after 3 retries
+2026-08-20T10:20:31Z ERROR Unhandled exception in /api/checkout: NullReferenceException at CheckoutService.cs:142
+2026-08-20T10:21:00Z ERROR Payment gateway returned 502 for transaction tx_9f8e7d
+2026-08-20T10:21:44Z CRITICAL Disk usage at 97% on /var/lib/postgresql/data
+2026-08-20T10:22:10Z CRITICAL Out of memory: process ml-service (pid 4821) killed
+2026-08-20T10:22:59Z ERROR Certificate for api.example.com expires in 2 days
+2026-08-20T10:23:18Z INFO  Deployment of payments-api v2.4.1 completed successfully
+2026-08-20T10:23:59Z INFO  Scheduled backup of orders_db completed in 42s
+2026-08-20T10:24:40Z WARN  Rate limit warning: client 5f2a1c9e-3b4d-4e2a-8f1a-1234567890ab at 92% of quota
+2026-08-20T10:25:12Z ERROR Suspicious login attempt for user admin from 198.51.100.77 (5th failure)
+2026-08-20T10:25:59Z ERROR Suspicious login attempt for user admin from 198.51.100.77 (6th failure)
+2026-08-20T10:26:40Z CRITICAL Potential brute-force detected: 12 failed logins from 198.51.100.77 in 60s
