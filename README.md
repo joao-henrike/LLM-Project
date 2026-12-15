@@ -16,6 +16,10 @@ Full diagram and design rationale: [`docs/architecture.md`](docs/architecture.md
 
 ![Architecture overview](docs/architecture-diagram.svg)
 
+## Security and evaluation scope
+
+Local embeddings and clustering do not require external inference calls. However, the configured n8n workflow sends selected logs to Gemini for analysis. Use synthetic or appropriately redacted logs; do not send credentials, personal data, or confidential operational logs to external providers without authorization. Treat model-generated recommendations as advisory and keep human review for incident response. The documented unit suites use mocks; they do not establish end-to-end accuracy, throughput or production reliability.
+
 ## Repository structure
 
 ```
@@ -64,7 +68,8 @@ Full diagram and design rationale: [`docs/architecture.md`](docs/architecture.md
 ## Quick start
 
 ```bash
-git clone <this-repo> && cd log-analysis-system
+git clone https://github.com/joao-henrike/LLM-Project.git
+cd LLM-Project
 cp .env.example .env
 
 # Generate the two required n8n secrets and paste them into .env:
